@@ -97,6 +97,52 @@ def list_tracked(top: str) -> list:
     return sorted(out, key=lambda m: m[1])
 
 
+# ASCII letter -> the only non-ASCII character whose str.lower() holds it: dotted
+# capital I and the Kelvin sign. git need not fold them, Python does.
+LOWERS_TO = {"i": "\u0130", "k": "\u212a"}
+
+
+def files_holding(top: str, words: list) -> Optional[set]:
+    """Paths of tracked files that may hold any of `words` (lower case) in any
+    case, or None when git cannot tell and every file has to be read. A path too
+    many costs one read, a path too few loses a hit, so doubt goes in the set.
+    It only says which files are worth opening: every check on a path stays in
+    read_tracked (#450)."""
+    if not all(w.isascii() for w in words):
+        return None     # git folds other letters only in some locales
+    raw = _grep(top, ["-i"], words)
+    odd = [c for letter, c in LOWERS_TO.items() if any(letter in w for w in words)]
+    if raw is not None and odd:
+        # Apart, without -i: git may fold these to the plain letter, and then
+        # nearly every file matches.
+        more = _grep(top, [], odd)
+        raw = None if more is None else raw | more
+    if raw is None:
+        return None
+    # git grep does not look at the disk for an assume-unchanged (lower-case
+    # tag) or skip-worktree (S) entry, so those are always read.
+    tagged = preflight.git(top, "ls-files", "-z", "-v", raw=True, timeout=LIST_TIMEOUT)
+    if tagged is None or tagged.returncode != 0:
+        return None
+    raw.update(e[2:] for e in tagged.stdout.split(b"\0") if e[:1].islower() or e[:1] == b"S")
+    # A name that is not UTF-8 is never opened (skip_reason), so it may go wrong here.
+    return {name.decode("utf-8", "replace") for name in raw}
+
+
+def _grep(top, flags, texts):
+    """Raw names of the tracked files holding any of `texts`, or None when git
+    grep failed. Relative to `top`, as list_tracked's are, whatever the user's
+    grep.fullName and submodule.recurse say. -a: git's idea of a binary file
+    (.gitattributes) is not tracked_texts'."""
+    patterns = [arg for text in texts for arg in ("-e", text)]
+    done = preflight.git(top, "-c", "grep.fullName=false", "grep", "-l", "-z", "-F", "-a",
+                         "--no-color", "--no-recurse-submodules", *flags, *patterns, "--",
+                         raw=True, timeout=LIST_TIMEOUT)
+    if done is None or done.returncode not in (0, 1):     # 1: no file matches
+        return None
+    return {name for name in done.stdout.split(b"\0") if name}
+
+
 def skip_reason(mode: str, utf8: bool) -> Optional[str]:
     """Why a listed path is never opened, or None. One rule for the inventory
     and for the query's text scan, so a new reason reaches both."""
