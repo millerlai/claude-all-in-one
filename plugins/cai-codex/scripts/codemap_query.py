@@ -9,7 +9,7 @@ matching line, at most 5.
 import os
 import re
 import sys
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -42,14 +42,17 @@ def terms(text: str) -> list:
     return seen
 
 
-def tracked_texts(top: str):
+def tracked_texts(top: str, only: Optional[set] = None):
     """Yields (path, text) for every tracked file git lists that can be read as
     text now: not a symlink, not a submodule, a regular file inside the
     repository, under the size cap, no NUL. One file at a time, so a scan never
-    holds more than one file's text however large the tree (#450)."""
+    holds more than one file's text however large the tree (#450). With `only`,
+    files whose path is not in it are left unread."""
     top_real = os.path.realpath(top)
     for mode, path, utf8 in inventory.list_tracked(top):
         if inventory.skip_reason(mode, utf8) is not None:
+            continue
+        if only is not None and path not in only:
             continue
         got = inventory.read_tracked(top_real, path, MAX_TEXT_BYTES)
         if got.reason is not None or len(got.data) > MAX_TEXT_BYTES:
@@ -101,7 +104,9 @@ def query(top: str, index: codemap_store.Index, text: str, limit: int) -> list:
         # when the scan ran.
         inventory.list_tracked(top)
     else:
-        for path, body in tracked_texts(top):
+        # git picks the files, matching_lines still decides the hits: the rows
+        # are those of a scan of every file.
+        for path, body in tracked_texts(top, inventory.files_holding(top, words)):
             matches = matching_lines(body, words)
             if matches:
                 first_line, first = matches[0]
